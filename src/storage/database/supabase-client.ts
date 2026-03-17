@@ -1,115 +1,65 @@
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
+// 注释掉所有 Supabase 相关导入和代码
+// import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { execSync } from 'child_process';
+import { Pool } from 'pg'; // 引入 Postgres 客户端
 
 let envLoaded = false;
 
-interface SupabaseCredentials {
-  url: string;
-  anonKey: string;
-}
+// 【新增】Postgres 连接池（核心替换 Supabase）
+let pool: Pool | null = null;
 
+// 保留原 loadEnv 函数（但移除 Python 加载逻辑，Vercel 环境变量已手动配置）
 function loadEnv(): void {
-  if (envLoaded || (process.env.COZE_SUPABASE_URL && process.env.COZE_SUPABASE_ANON_KEY)) {
+  if (envLoaded) {
     return;
   }
 
   try {
+    // 仅保留 dotenv 加载（本地开发用，Vercel 会自动加载环境变量）
     try {
       require('dotenv').config();
-      if (process.env.COZE_SUPABASE_URL && process.env.COZE_SUPABASE_ANON_KEY) {
-        envLoaded = true;
-        return;
-      }
     } catch {
-      // dotenv not available
+      // dotenv not available (Vercel 无需处理)
     }
-
-    const pythonCode = `
-import os
-import sys
-try:
-    from coze_workload_identity import Client
-    client = Client()
-    env_vars = client.get_project_env_vars()
-    client.close()
-    for env_var in env_vars:
-        print(f"{env_var.key}={env_var.value}")
-except Exception as e:
-    print(f"# Error: {e}", file=sys.stderr)
-`;
-
-    const output = execSync(`python3 -c '${pythonCode.replace(/'/g, "'\"'\"'")}'`, {
-      encoding: 'utf-8',
-      timeout: 10000,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-
-    const lines = output.trim().split('\n');
-    for (const line of lines) {
-      if (line.startsWith('#')) continue;
-      const eqIndex = line.indexOf('=');
-      if (eqIndex > 0) {
-        const key = line.substring(0, eqIndex);
-        let value = line.substring(eqIndex + 1);
-        if ((value.startsWith("'") && value.endsWith("'")) ||
-            (value.startsWith('"') && value.endsWith('"'))) {
-          value = value.slice(1, -1);
-        }
-        if (!process.env[key]) {
-          process.env[key] = value;
-        }
-      }
-    }
-
     envLoaded = true;
   } catch {
     // Silently fail
   }
 }
 
-function getSupabaseCredentials(): SupabaseCredentials {
+// 【新增】获取 Postgres 连接池（替换原 getSupabaseCredentials）
+function getPostgresPool() {
   loadEnv();
 
-  const url = process.env.COZE_SUPABASE_URL;
-  const anonKey = process.env.COZE_SUPABASE_ANON_KEY;
-
-  if (!url) {
-    throw new Error('COZE_SUPABASE_URL is not set');
-  }
-  if (!anonKey) {
-    throw new Error('COZE_SUPABASE_ANON_KEY is not set');
+  const databaseUrl = process.env.DATABASE_URL;
+  if (!databaseUrl) {
+    throw new Error('DATABASE_URL is not set (Vercel Postgres 地址未配置)');
   }
 
-  return { url, anonKey };
-}
-
-function getSupabaseClient(token?: string): SupabaseClient {
-  const { url, anonKey } = getSupabaseCredentials();
-
-  if (token) {
-    return createClient(url, anonKey, {
-      global: {
-        headers: { Authorization: `Bearer ${token}` },
-      },
-      db: {
-        timeout: 60000,
-      },
-      auth: {
-        autoRefreshToken: false,
-        persistSession: false,
-      },
+  if (!pool) {
+    pool = new Pool({
+      connectionString: databaseUrl,
+      ssl: { rejectUnauthorized: false }, // 适配 Vercel Postgres 安全策略
+      timeout: 60000, // 超时时间和原 Supabase 保持一致
     });
   }
 
-  return createClient(url, anonKey, {
-    db: {
-      timeout: 60000,
-    },
-    auth: {
-      autoRefreshToken: false,
-      persistSession: false,
-    },
-  });
+  return pool;
 }
 
-export { loadEnv, getSupabaseCredentials, getSupabaseClient };
+// 【新增】封装 Postgres 查询方法（模拟 Supabase 常用操作）
+async function query(sql: string, params: any[] = []) {
+  const pool = getPostgresPool();
+  try {
+    const res = await pool.query(sql, params);
+    return res.rows;
+  } catch (err) {
+    console.error('Postgres 查询失败:', err);
+    throw err;
+  }
+}
+
+// 导出新的 Postgres 方法（替换原 Supabase 方法）
+export { loadEnv, getPostgresPool, query };
+// 注释掉原 Supabase 导出
+// export { loadEnv, getSupabaseCredentials, getSupabaseClient };
